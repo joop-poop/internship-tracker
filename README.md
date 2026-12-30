@@ -67,14 +67,21 @@ git clone https://github.com/joop-poop/internship-tracker
 cd internship-tracker
 python -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev]"
-cp .env.example .env
 ```
 
-**Claude.** Sign in once:
+**Claude.** Run the setup step and paste your API key when it asks:
+
+```bash
+tracker setup
+```
+
+It saves the key to a local `.env` file (hidden input, owner-only permissions). `.env` is in `.gitignore`, so the key never goes to GitHub. You can also edit `.env` by hand, using `.env.example` as the template. Create a key in the Claude Console, or skip the key and sign in instead:
 
 ```bash
 ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart
 ```
+
+`tracker list` and `tracker stats` work without a key; only `sync` and `followups` call Claude.
 
 The default model is `claude-opus-5-6`, which needs 30-day data retention on your Anthropic organization. Set `TRACKER_MODEL` in `.env` to use another model.
 
@@ -90,6 +97,7 @@ The default model is `claude-opus-5-6`, which needs 30-day data retention on you
 ## Usage
 
 ```bash
+tracker setup                     # paste your API key (saved to .env, never committed)
 tracker sync                      # read new recruiting email (last 180 days, up to 300 messages)
 tracker sync --query 'newer_than:7d'   # or any Gmail search
 tracker list                      # open applications

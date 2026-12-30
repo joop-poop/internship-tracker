@@ -1,13 +1,15 @@
-"""Command line: tracker sync | list | stats | followups | export."""
+"""Command line: tracker setup | sync | list | stats | followups | export."""
 
 from __future__ import annotations
 
 import argparse
 import csv
+import getpass
 import os
 import sys
+from pathlib import Path
 
-from dotenv import load_dotenv
+from dotenv import load_dotenv, set_key
 
 from .models import Stage, utcnow
 from .store import Store
@@ -26,13 +28,63 @@ def _gmail():
     )
 
 
+ENV_FILE = Path(".env")
+
+
+def cmd_setup(args) -> int:
+    """Ask for the API key (input hidden) and save it to .env, which git ignores."""
+    print("Paste your Anthropic API key (create one in the Claude Console).")
+    print("Leave it blank to skip if you signed in with `ant auth login`.")
+    key = getpass.getpass("API key: ").strip()
+    name = input("Your first name, for follow-up sign-offs (optional): ").strip()
+    if not ENV_FILE.exists():
+        ENV_FILE.touch(mode=0o600)
+    if key:
+        set_key(str(ENV_FILE), "ANTHROPIC_API_KEY", key)
+    if name:
+        set_key(str(ENV_FILE), "TRACKER_NAME", name)
+    ENV_FILE.chmod(0o600)
+    print(f"Saved to {ENV_FILE.resolve()}. It's in .gitignore, so it stays off GitHub.")
+    return 0
+
+
+NO_KEY = (
+    "No Claude credentials found. Run `tracker setup` to paste your API key, "
+    "or sign in with `ant auth login`."
+)
+
+
+def _claude_ready() -> bool:
+    """Catch a missing key up front, with a message that says where to put it."""
+    has_env = os.getenv("ANTHROPIC_API_KEY") or os.getenv("ANTHROPIC_AUTH_TOKEN")
+    has_profile = (Path.home() / ".config" / "anthropic").exists()
+    if not (has_env or has_profile):
+        print(NO_KEY)
+        return False
+    return True
+
+
 def cmd_sync(args) -> int:
+    import anthropic
+
+    if not _claude_ready():
+        return 1
+    store = _store()
+    try:
+        result = _run_sync(args, store)
+    except anthropic.AuthenticationError:
+        print("Claude rejected the API key. Run `tracker setup` to paste a new one.")
+        return 1
+    _print_sync(result)
+    return 0
+
+
+def _run_sync(args, store):
     from .classifier import ClaudeClassifier
     from .gmail import DEFAULT_QUERY
     from .pipeline import sync
 
-    store = _store()
-    result = sync(
+    return sync(
         _gmail(),
         ClaudeClassifier(),
         store,
@@ -40,6 +92,9 @@ def cmd_sync(args) -> int:
         limit=args.limit,
         progress=None if args.quiet else lambda line: print(line, file=sys.stderr),
     )
+
+
+def _print_sync(result) -> None:
     print(
         f"Read {result.fetched} new emails: {result.updates} application updates, "
         f"{result.ignored} unrelated, {len(result.failed)} failed "
@@ -48,7 +103,6 @@ def cmd_sync(args) -> int:
     for line in result.failed:
         print(f"  ! {line}")
     print(f"{len(result.touched)} applications changed.")
-    return 0
 
 
 def cmd_list(args) -> int:
@@ -133,6 +187,8 @@ def cmd_followups(args) -> int:
     if not name:
         print("Pass --name or set TRACKER_NAME so the drafts can sign off as you.")
         return 1
+    if not _claude_ready():
+        return 1
     writer = FollowUpWriter()
     gmail = _gmail() if args.draft else None
     for app in due:
@@ -181,6 +237,9 @@ def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="tracker", description=__doc__)
     sub = p.add_subparsers(dest="command", required=True)
 
+    s = sub.add_parser("setup", help="paste your API key and name into .env")
+    s.set_defaults(func=cmd_setup)
+
     s = sub.add_parser("sync", help="read new recruiting email and update the table")
     s.add_argument("--query", help="Gmail search query (default: recruiting keywords, 180 days)")
     s.add_argument("--limit", type=int, default=300, help="max emails to look at")
@@ -209,6 +268,10 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     load_dotenv()
+    # An empty key copied from .env.example would hide an `ant auth login` profile.
+    for var in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"):
+        if os.environ.get(var) == "":
+            del os.environ[var]
     args = build_parser().parse_args(argv)
     return args.func(args)
 
